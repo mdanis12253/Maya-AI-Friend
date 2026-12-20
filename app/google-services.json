@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "323683324434",
+    "project_id": "maya-ai-friend-ec25c",
+    "storage_bucket": "maya-ai-friend-ec25c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:323683324434:android:33d1c68dd3130952317ecb",
+        "android_client_info": {
+          "package_name": "com.maya.aifriend"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA27-8KXvSeLqJee-_J0WKc8zUm4sq_O2k"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
