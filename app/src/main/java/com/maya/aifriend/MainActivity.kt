@@ -22,8 +22,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.lifecycleScope
+import com.google.firebase.Firebase
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.GenerativeBackend
+import com.google.firebase.ai.type.LiveSession
+import com.google.firebase.ai.type.PublicPreviewAPI
+import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.liveGenerationConfig
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -33,18 +42,19 @@ private val PalePink = Color(0xFFFFF1F6)
 private val Ink = Color(0xFF382630)
 
 class MainActivity : ComponentActivity() {
+
     private var tts: TextToSpeech? = null
+    private var liveSession: LiveSession? = null
 
     private fun loadMessages(): List<Pair<String, String>> {
         val raw = getSharedPreferences("maya_chat", MODE_PRIVATE)
             .getString("messages", null) ?: return listOf(
-            "মায়া" to "হ্যালো! আমি মায়া। তোমার কথা শুনতে প্রস্তুত। 🌸"
+            "মায়া" to "হ্যালো! আমি মায়া, একটি AI সহায়ক বন্ধু। 🌸"
         )
-
         return try {
-            val array = JSONArray(raw)
-            (0 until array.length()).map { index ->
-                val item = array.getJSONObject(index)
+            val a = JSONArray(raw)
+            (0 until a.length()).map {
+                val item = a.getJSONObject(it)
                 item.getString("speaker") to item.getString("text")
             }
         } catch (_: Exception) {
@@ -53,22 +63,59 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun saveMessages(messages: List<Pair<String, String>>) {
-        val array = JSONArray()
+        val a = JSONArray()
         messages.forEach { (speaker, text) ->
-            array.put(
-                JSONObject()
-                    .put("speaker", speaker)
-                    .put("text", text)
-            )
+            a.put(JSONObject().put("speaker", speaker).put("text", text))
         }
         getSharedPreferences("maya_chat", MODE_PRIVATE)
-            .edit().putString("messages", array.toString()).apply()
+            .edit().putString("messages", a.toString()).apply()
+    }
+
+    @OptIn(PublicPreviewAPI::class)
+    private fun startLiveCall(onStatus: (String) -> Unit) {
+        if (liveSession != null) {
+            onStatus("কল ইতিমধ্যে চালু আছে।")
+            return
+        }
+
+        onStatus("মায়ার সঙ্গে সংযোগ করা হচ্ছে…")
+
+        lifecycleScope.launch {
+            try {
+                val model = Firebase.ai(
+                    backend = GenerativeBackend.googleAI(),
+                    useLimitedUseAppCheckTokens = true
+                ).liveModel(
+                    modelName = "gemini-4-live",
+                    generationConfig = liveGenerationConfig {
+                        responseModality = ResponseModality.AUDIO
+                    }
+                )
+
+                val session = model.connect()
+                liveSession = session
+                session.startAudioConversation()
+                onStatus("লাইভ কল চালু হয়েছে। কথা বলুন।")
+
+            } catch (e: Exception) {
+                liveSession = null
+                onStatus("সংযোগ হয়নি: ${e.localizedMessage ?: "আবার চেষ্টা করুন"}")
+            }
+        }
+    }
+
+    private fun stopLiveCall() {
+        try {
+            liveSession?.stopAudioConversation()
+            liveSession = null
+        } catch (_: Exception) {
+            liveSession = null
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Firebase Debug App Check
         FirebaseAppCheck.getInstance()
             .installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance()
@@ -83,52 +130,21 @@ class MainActivity : ComponentActivity() {
         setContent {
             var input by remember { mutableStateOf("") }
             var callInfo by remember { mutableStateOf(false) }
-            var showSettings by remember { mutableStateOf(false) }
-            var showClearConfirm by remember { mutableStateOf(false) }
+            var callStatus by remember { mutableStateOf("কল শুরু করতে বোতাম চাপুন।") }
             var speakReplies by remember { mutableStateOf(true) }
             var messages by remember { mutableStateOf(loadMessages()) }
 
-            fun reply(question: String): String {
-                val q = question.lowercase(Locale.ROOT).trim()
-                return when {
-                    q.contains("কেমন") ->
-                        "আমি মায়া—তোমার কথা শুনছি। তোমার দিন কেমন যাচ্ছে?"
-                    q.contains("নাম") ->
-                        "আমার নাম মায়া। আমি একটি AI সহায়ক বন্ধু। 🌸"
-                    q.contains("মন খারাপ") || q.contains("কষ্ট") ||
-                    q.contains("দুঃখ") ->
-                        "তোমার এমন লাগছে শুনে খারাপ লাগল। চাইলে কী হয়েছে ধীরে ধীরে বলতে পারো।"
-                    q.contains("ধন্যবাদ") ->
-                        "তোমাকে স্বাগতম! 🌸"
-                    q.contains("হ্যালো") || q.contains("হাই") ->
-                        "হ্যালো! আজ কী নিয়ে কথা বলতে চাও?"
-                    q.contains("পড়াশোনা") || q.contains("পড়তে") ->
-                        "চলো, কাজটাকে ছোট ছোট ধাপে ভাগ করি। কোন বিষয়টি নিয়ে পড়তে চাও?"
-                    q.contains("একা") || q.contains("একাকী") ->
-                        "একা লাগলে বিশ্বাসযোগ্য কারও সঙ্গে কথা বলাও সাহায্য করতে পারে। চাইলে এখানেও বলতে পারো।"
-                    else ->
-                        "তোমার কথাটা বুঝতে চাই। আরেকটু বিস্তারিত বলবে? পূর্ণ AI সংযোগ পরের ধাপে যুক্ত করতে হবে।"
-                }
-            }
-
             fun sendMessage(text: String) {
                 if (text.isBlank()) return
-
-                val answer = reply(text)
+                val answer = "তোমার কথাটি বুঝতে চাই। আরেকটু বিস্তারিত বলবে? আমি মায়া, একটি AI সহায়ক বন্ধু।"
                 val updated = messages + listOf(
                     "তুমি" to text.trim(),
                     "মায়া" to answer
                 )
                 messages = updated
                 saveMessages(updated)
-
                 if (speakReplies) {
-                    tts?.speak(
-                        answer,
-                        TextToSpeech.QUEUE_FLUSH,
-                        null,
-                        "maya_reply"
-                    )
+                    tts?.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "maya_reply")
                 }
                 input = ""
             }
@@ -142,30 +158,33 @@ class MainActivity : ComponentActivity() {
                 if (!spoken.isNullOrBlank()) sendMessage(spoken)
             }
 
-            val permissionLauncher = rememberLauncherForActivityResult(
+            val speechPermission = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
             ) { granted ->
                 if (granted) {
-                    val intent = Intent(
-                        RecognizerIntent.ACTION_RECOGNIZE_SPEECH
-                    ).apply {
+                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                         putExtra(
                             RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                             RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                         )
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD")
-                        putExtra(
-                            RecognizerIntent.EXTRA_PROMPT,
-                            "মায়াকে বলুন"
-                        )
+                        putExtra(RecognizerIntent.EXTRA_PROMPT, "মায়াকে বলুন")
                     }
                     try {
                         speechLauncher.launch(intent)
                     } catch (_: Exception) {
-                        messages = messages + (
-                            "মায়া" to "এই ফোনে ভয়েস ইনপুট সেবা পাওয়া যাচ্ছে না।"
-                        )
+                        messages = messages + ("মায়া" to "ভয়েস ইনপুট চালু করা যায়নি।")
                     }
+                }
+            }
+
+            val callPermission = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                if (granted) {
+                    startLiveCall { callStatus = it }
+                } else {
+                    callStatus = "লাইভ কলের জন্য মাইক্রোফোনের অনুমতি প্রয়োজন।"
                 }
             }
 
@@ -176,7 +195,7 @@ class MainActivity : ComponentActivity() {
                     Row(
                         Modifier.fillMaxWidth()
                             .background(Color.White)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
@@ -188,24 +207,14 @@ class MainActivity : ComponentActivity() {
                                 Text("🌸")
                             }
                         }
-
                         Spacer(Modifier.width(12.dp))
-
-                        Column(Modifier.weight(1f)) {
+                        Column {
                             Text(
                                 "Maya AI Friend",
                                 color = Pink,
                                 fontWeight = FontWeight.Bold
                             )
-                            Text(
-                                "তোমার কথা, মায়ার সাথে",
-                                color = Ink,
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-
-                        IconButton(onClick = { showSettings = true }) {
-                            Text("⚙", color = Pink)
+                            Text("আমি একটি AI সহায়ক বন্ধু", color = Ink)
                         }
                     }
 
@@ -215,30 +224,38 @@ class MainActivity : ComponentActivity() {
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
-                            Text(
-                                "🌸",
-                                style = MaterialTheme.typography.displayLarge
-                            )
-                            Spacer(Modifier.height(20.dp))
+                            Text("🌸", style = MaterialTheme.typography.displayLarge)
                             Text(
                                 "মায়ার লাইভ ভয়েস কল",
                                 color = Pink,
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold
                             )
-                            Spacer(Modifier.height(14.dp))
-                            Text(
-                                "লাইভ কথোপকথনের সুবিধাটি এখনো প্রস্তুত নয়। বর্তমানে মাইক্রোফোন দিয়ে কথা লিখে পাঠাতে এবং উত্তর শুনতে পারবে।",
-                                color = Ink
-                            )
+                            Spacer(Modifier.height(16.dp))
+                            Text(callStatus, color = Ink)
                             Spacer(Modifier.height(24.dp))
+
                             Button(
-                                onClick = { callInfo = false },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Pink
-                                )
+                                onClick = {
+                                    callPermission.launch(Manifest.permission.RECORD_AUDIO)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Pink)
                             ) {
-                                Text("চ্যাটে ফিরে যান")
+                                Text("☎ কল শুরু করুন")
+                            }
+
+                            OutlinedButton(onClick = {
+                                stopLiveCall()
+                                callStatus = "কল শেষ হয়েছে।"
+                            }) {
+                                Text("কল শেষ করুন")
+                            }
+
+                            TextButton(onClick = {
+                                stopLiveCall()
+                                callInfo = false
+                            }) {
+                                Text("চ্যাটে ফিরে যান", color = Pink)
                             }
                         }
                     } else {
@@ -249,7 +266,6 @@ class MainActivity : ComponentActivity() {
                                 bottomEnd = 22.dp
                             ),
                             modifier = Modifier.fillMaxWidth()
-                                .padding(bottom = 10.dp)
                         ) {
                             Column(Modifier.padding(18.dp)) {
                                 Text(
@@ -258,53 +274,36 @@ class MainActivity : ComponentActivity() {
                                     style = MaterialTheme.typography.headlineSmall,
                                     fontWeight = FontWeight.Bold
                                 )
-                                Text(
-                                    "তোমার কথা শুনতে প্রস্তুত।",
-                                    color = Color.White
-                                )
+                                Text("তোমার কথা শুনতে প্রস্তুত।", color = Color.White)
                                 Spacer(Modifier.height(12.dp))
                                 Button(
                                     onClick = { callInfo = true },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Color.White
-                                    ),
-                                    shape = RoundedCornerShape(24.dp)
-                                ) {
-                                    Text(
-                                        "☎  লাইভ ভয়েস কল",
-                                        color = Pink
                                     )
+                                ) {
+                                    Text("☎ লাইভ ভয়েস কল", color = Pink)
                                 }
                             }
                         }
 
                         LazyColumn(
-                            modifier = Modifier.weight(1f)
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp),
+                            modifier = Modifier.weight(1f).fillMaxWidth().padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(messages) { message ->
-                                Column(
+                                Row(
                                     Modifier.fillMaxWidth(),
-                                    horizontalAlignment =
-                                        if (message.first == "তুমি")
-                                            Alignment.End
-                                        else Alignment.Start
+                                    horizontalArrangement = if (message.first == "তুমি")
+                                        Arrangement.End else Arrangement.Start
                                 ) {
                                     Surface(
-                                        color =
-                                            if (message.first == "তুমি")
-                                                Color(0xFFFFD7E6)
-                                            else Color.White,
+                                        color = if (message.first == "তুমি")
+                                            Color(0xFFFFD7E6) else Color.White,
                                         shape = RoundedCornerShape(18.dp)
                                     ) {
                                         Column(Modifier.padding(13.dp)) {
-                                            Text(
-                                                message.first,
-                                                color = Pink,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
+                                            Text(message.first, color = Pink)
                                             Text(message.second, color = Ink)
                                         }
                                     }
@@ -315,135 +314,37 @@ class MainActivity : ComponentActivity() {
                         Row(
                             Modifier.fillMaxWidth()
                                 .background(Color.White)
-                                .padding(10.dp),
+                                .padding(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             OutlinedTextField(
                                 value = input,
                                 onValueChange = { input = it },
                                 modifier = Modifier.weight(1f),
-                                placeholder = {
-                                    Text("মায়াকে কিছু বলো...")
-                                },
-                                shape = RoundedCornerShape(22.dp),
+                                placeholder = { Text("মায়াকে কিছু বলো...") },
                                 maxLines = 3
                             )
-
-                            Spacer(Modifier.width(5.dp))
-
-                            IconButton(
-                                onClick = {
-                                    permissionLauncher.launch(
-                                        Manifest.permission.RECORD_AUDIO
-                                    )
-                                }
-                            ) {
+                            IconButton(onClick = {
+                                speechPermission.launch(Manifest.permission.RECORD_AUDIO)
+                            }) {
                                 Text("🎤")
                             }
-
                             Button(
                                 onClick = { sendMessage(input) },
                                 enabled = input.isNotBlank(),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Pink
-                                ),
-                                shape = RoundedCornerShape(20.dp)
+                                colors = ButtonDefaults.buttonColors(containerColor = Pink)
                             ) {
                                 Text("পাঠান")
                             }
                         }
                     }
                 }
-
-                if (showSettings) {
-                    AlertDialog(
-                        onDismissRequest = { showSettings = false },
-                        title = { Text("মায়ার সেটিংস", color = Pink) },
-                        text = {
-                            Column {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        "উত্তর পড়ে শোনাবে",
-                                        modifier = Modifier.weight(1f),
-                                        color = Ink
-                                    )
-                                    Switch(
-                                        checked = speakReplies,
-                                        onCheckedChange = {
-                                            speakReplies = it
-                                        }
-                                    )
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                TextButton(
-                                    onClick = {
-                                        showSettings = false
-                                        showClearConfirm = true
-                                    }
-                                ) {
-                                    Text(
-                                        "চ্যাটের ইতিহাস মুছুন",
-                                        color = Pink
-                                    )
-                                }
-                                Text(
-                                    "চ্যাটের ইতিহাস এই ফোনেই সংরক্ষিত থাকে।",
-                                    color = Ink,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                        },
-                        confirmButton = {
-                            TextButton(
-                                onClick = { showSettings = false }
-                            ) {
-                                Text("বন্ধ করুন", color = Pink)
-                            }
-                        }
-                    )
-                }
-
-                if (showClearConfirm) {
-                    AlertDialog(
-                        onDismissRequest = {
-                            showClearConfirm = false
-                        },
-                        title = { Text("চ্যাট মুছবেন?") },
-                        text = {
-                            Text("এই ফোনে সংরক্ষিত কথোপকথন মুছে যাবে।")
-                        },
-                        confirmButton = {
-                            TextButton(
-                                onClick = {
-                                    val fresh = listOf(
-                                        "মায়া" to "হ্যালো! আমি মায়া। 🌸"
-                                    )
-                                    messages = fresh
-                                    saveMessages(fresh)
-                                    showClearConfirm = false
-                                }
-                            ) {
-                                Text("মুছে ফেলুন", color = Pink)
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(
-                                onClick = {
-                                    showClearConfirm = false
-                                }
-                            ) {
-                                Text("বাতিল")
-                            }
-                        }
-                    )
-                }
             }
         }
     }
 
     override fun onDestroy() {
+        stopLiveCall()
         tts?.shutdown()
         super.onDestroy()
     }
