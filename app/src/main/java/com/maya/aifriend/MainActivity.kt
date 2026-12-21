@@ -22,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.google.firebase.appcheck.FirebaseAppCheck
+import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -38,6 +40,7 @@ class MainActivity : ComponentActivity() {
             .getString("messages", null) ?: return listOf(
             "মায়া" to "হ্যালো! আমি মায়া। তোমার কথা শুনতে প্রস্তুত। 🌸"
         )
+
         return try {
             val array = JSONArray(raw)
             (0 until array.length()).map { index ->
@@ -64,6 +67,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Firebase Debug App Check
+        FirebaseAppCheck.getInstance()
+            .installAppCheckProviderFactory(
+                DebugAppCheckProviderFactory.getInstance()
+            )
 
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
@@ -104,6 +113,7 @@ class MainActivity : ComponentActivity() {
 
             fun sendMessage(text: String) {
                 if (text.isBlank()) return
+
                 val answer = reply(text)
                 val updated = messages + listOf(
                     "তুমি" to text.trim(),
@@ -194,9 +204,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        IconButton(
-                            onClick = { showSettings = true }
-                        ) {
+                        IconButton(onClick = { showSettings = true }) {
                             Text("⚙", color = Pink)
                         }
                     }
