@@ -49,9 +49,10 @@ class MainActivity : ComponentActivity() {
 
     private fun loadMessages(): List<Pair<String, String>> {
         val raw = getSharedPreferences("maya_chat", MODE_PRIVATE)
-            .getString("messages", null) ?: return listOf(
-            "মায়া" to "হ্যালো! আমি মায়া, একটি AI সহায়ক বন্ধু। 🌸"
-        )
+            .getString("messages", null)
+            ?: return listOf(
+                "মায়া" to "হ্যালো! আমি মায়া, একটি AI সহায়ক বন্ধু। 🌸"
+            )
 
         return try {
             val a = JSONArray(raw)
@@ -148,32 +149,86 @@ class MainActivity : ComponentActivity() {
                 mutableStateOf("কল শুরু করতে বোতাম চাপুন।")
             }
             var speakReplies by remember { mutableStateOf(true) }
+            var isSending by remember { mutableStateOf(false) }
             var messages by remember { mutableStateOf(loadMessages()) }
 
             fun sendMessage(text: String) {
-                if (text.isBlank()) return
+                val cleanText = text.trim()
 
-                val answer =
-                    "তোমার কথাটি বুঝতে চাই। আরেকটু বিস্তারিত বলবে? আমি মায়া, একটি AI সহায়ক বন্ধু।"
+                if (cleanText.isBlank() || isSending) return
 
-                val updated = messages + listOf(
-                    "তুমি" to text.trim(),
-                    "মায়া" to answer
-                )
+                isSending = true
+                input = ""
 
+                val previousMessages = messages.takeLast(12)
+
+                val updated = messages + ("তুমি" to cleanText)
                 messages = updated
                 saveMessages(updated)
 
-                if (speakReplies) {
-                    tts?.speak(
-                        answer,
-                        TextToSpeech.QUEUE_FLUSH,
-                        null,
-                        "maya_reply"
-                    )
-                }
+                lifecycleScope.launch {
+                    try {
+                        val conversation = previousMessages.joinToString("\n") {
+                            "${it.first}: ${it.second}"
+                        }
 
-                input = ""
+                        val prompt = """
+                            তুমি মায়া, Maya AI Friend অ্যাপের একটি AI সহায়ক বন্ধু।
+                            তোমার কাজ হলো ব্যবহারকারীর কথা মনোযোগ দিয়ে বোঝা এবং
+                            বন্ধুসুলভ, ভদ্র, সহানুভূতিশীল ভাষায় উত্তর দেওয়া।
+
+                            নিয়ম:
+                            ১. ব্যবহারকারী বাংলায় লিখলে বাংলায় উত্তর দেবে।
+                            ২. ইংরেজিতে লিখলে ইংরেজিতে উত্তর দেবে।
+                            ৩. উত্তর সহজ, স্বাভাবিক ও সংক্ষিপ্ত রাখবে।
+                            ৪. আগের কথোপকথনের প্রসঙ্গ মাথায় রাখবে।
+                            ৫. নিজেকে AI হিসেবে পরিচয় দেবে, মানুষ বলে দাবি করবে না।
+                            ৬. কোনো উত্তর না জানলে সেটা পরিষ্কারভাবে বলবে।
+
+                            আগের কথোপকথন:
+                            $conversation
+
+                            ব্যবহারকারীর নতুন বার্তা:
+                            $cleanText
+                        """.trimIndent()
+
+                        val model = Firebase.ai(
+                            backend = GenerativeBackend.googleAI()
+                        ).generativeModel("gemini-4-hydrogen")
+
+                        val response = model.generateContent(prompt)
+
+                        val answer = response.text
+                            ?.takeIf { it.isNotBlank() }
+                            ?: "দুঃখিত, এবার উত্তর তৈরি করতে পারিনি। আবার চেষ্টা করবে?"
+
+                        val finalMessages = messages + ("মায়া" to answer)
+                        messages = finalMessages
+                        saveMessages(finalMessages)
+
+                        if (speakReplies) {
+                            tts?.speak(
+                                answer,
+                                TextToSpeech.QUEUE_FLUSH,
+                                null,
+                                "maya_reply"
+                            )
+                        }
+
+                    } catch (e: Exception) {
+                        val errorMessage =
+                            "দুঃখিত, AI-এর সঙ্গে সংযোগ করা যায়নি। ইন্টারনেট ও Firebase সেটিংস পরীক্ষা করে আবার চেষ্টা করো।"
+
+                        val finalMessages =
+                            messages + ("মায়া" to errorMessage)
+
+                        messages = finalMessages
+                        saveMessages(finalMessages)
+
+                    } finally {
+                        isSending = false
+                    }
+                }
             }
 
             val speechLauncher = rememberLauncherForActivityResult(
@@ -412,6 +467,15 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
+
+                            if (isSending) {
+                                item {
+                                    Text(
+                                        "মায়া উত্তর তৈরি করছে…",
+                                        color = Pink
+                                    )
+                                }
+                            }
                         }
 
                         Row(
@@ -428,7 +492,8 @@ class MainActivity : ComponentActivity() {
                                 placeholder = {
                                     Text("মায়াকে কিছু বলো...")
                                 },
-                                maxLines = 3
+                                maxLines = 3,
+                                enabled = !isSending
                             )
 
                             IconButton(
@@ -436,14 +501,15 @@ class MainActivity : ComponentActivity() {
                                     speechPermission.launch(
                                         Manifest.permission.RECORD_AUDIO
                                     )
-                                }
+                                },
+                                enabled = !isSending
                             ) {
                                 Text("🎤")
                             }
 
                             Button(
                                 onClick = { sendMessage(input) },
-                                enabled = input.isNotBlank(),
+                                enabled = input.isNotBlank() && !isSending,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Pink
                                 )
