@@ -39,10 +39,8 @@ import java.util.Locale
 
 private val Pink = Color(0xFFE83E80)
 private val PalePink = Color(0xFFFFF1F6)
-private val Ink = Color(0xFF382630)
-
+private val Ink = @OptIn(PublicPreviewAPI::class)
 class MainActivity : ComponentActivity() {
-
     private var tts: TextToSpeech? = null
     private var liveSession: LiveSession? = null
 
